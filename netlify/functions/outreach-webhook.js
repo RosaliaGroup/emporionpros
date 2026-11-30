@@ -34,13 +34,15 @@ exports.handler = async function (event) {
 
   const transcript = String((call.artifact && call.artifact.transcript) || call.transcript || (msg.artifact && msg.artifact.transcript) || '');
   let summary = String((call.analysis && call.analysis.summary) || '');
-  if (!summary) {
-    // The summary can land a moment after the report; look once more.
+  let callData = (call.analysis && call.analysis.structuredData) || null;
+  if (!summary || !callData) {
+    // The summary / extracted call data can land a moment after the report; look once more.
     await new Promise((ok) => setTimeout(ok, 4000));
     try {
       const again = await (await fetch('https://api.vapi.ai/call/' + callId, { headers: { Authorization: 'Bearer ' + process.env.VAPI_API_KEY } })).json();
-      summary = String((again.analysis && again.analysis.summary) || '');
-    } catch (e) { /* no summary */ }
+      summary = summary || String((again.analysis && again.analysis.summary) || '');
+      callData = callData || (again.analysis && again.analysis.structuredData) || null;
+    } catch (e) { /* none */ }
   }
   const ended = String(call.endedReason || msg.endedReason || '');
 
@@ -67,6 +69,11 @@ exports.handler = async function (event) {
     body: JSON.stringify(update)
   });
 
+  // What the business told Aria: profile details, job openings, and the listing-summary email.
+  if (res.ok && callData && status !== 'do_not_call') {
+    try { await applyCallData(phone, callId, callData); } catch (e) { console.warn('[outreach-webhook] call data not applied:', e.message); }
+  }
+
   // Show the outcome in the Business CRM (Abrevo) right away. Best-effort: the
   // hourly business-crm-sync picks it up if this fails.
   if (res.ok) {
@@ -78,3 +85,39 @@ exports.handler = async function (event) {
   }
   return json(200, { ok: res.ok, status });
 };
+
+// Saves what the business said on the call onto its directory profile, posts any job openings,
+// and queues the listing-summary email (sent by outreach-mail from the Emporion mailbox).
+async function applyCallData(phone, callId, d) {
+  const H = { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json' };
+  const sb = async (p, o = {}) => { const r = await fetch(SB_URL + '/rest/v1/' + p, { ...o, headers: { ...H, ...(o.headers || {}) } }); const t = await r.text(); try { return t ? JSON.parse(t) : null; } catch (e) { return null; } };
+  if (!d || d.spoke_with_person === false || d.wants_listing === false) return;
+  const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
+  const pr = (await sb('outreach_prospects?select=id,vendor_id,business_name&phone=eq.' + encodeURIComponent(phone) + '&limit=1')) || [];
+  const p = pr[0]; if (!p || !p.vendor_id) return;
+  const vr = (await sb('vendors?select=id,business_name,description,service_area,email,status&id=eq.' + Number(p.vendor_id))) || [];
+  const v = vr[0]; if (!v || v.status !== 'active') return;
+  const mail = require('./lib/outreachMail');
+
+  const patch = {};
+  const services = clean(d.services, 400), area = clean(d.service_area, 200), email = clean(d.email, 160).toLowerCase();
+  if (services && (!v.description || /^[A-Za-z ]+ services$/.test(v.description))) patch.description = services.charAt(0).toUpperCase() + services.slice(1);
+  if (area && !v.service_area) patch.service_area = area;
+  if (email && mail.validEmail(email) && !v.email) patch.email = email;
+  if (Object.keys(patch).length) await sb('vendors?id=eq.' + v.id, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(patch) });
+
+  const jobs = (d.hiring && Array.isArray(d.jobs) ? d.jobs : []).map((j) => ({
+    vendor_id: v.id, title: clean(j && j.title, 120), job_type: clean(j && j.job_type, 40) || null, pay: clean(j && j.pay, 80) || null,
+    location: clean(j && j.location, 120) || null, description: clean(j && j.description, 800) || null, how_to_apply: clean(j && j.how_to_apply, 200) || null,
+    source: 'call', source_ref: callId })).filter((j) => j.title).slice(0, 5);
+  if (jobs.length) {
+    const have = (await sb('vendor_jobs?select=id&source_ref=eq.' + encodeURIComponent(callId))) || [];
+    if (!have.length) await sb('vendor_jobs', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(jobs) });
+  }
+
+  if (email && mail.validEmail(email)) {
+    const { subject, text, html } = mail.buildSummary({ vendor: v, contactName: clean(d.contact_name, 80), jobs });
+    await sb('outreach_emails?on_conflict=call_id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+      body: JSON.stringify({ prospect_id: p.id, vendor_id: v.id, to_email: email, subject, body: JSON.stringify({ text, html }), status: 'queued', call_id: callId }) });
+  }
+}

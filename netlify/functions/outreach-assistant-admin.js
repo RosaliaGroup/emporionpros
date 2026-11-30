@@ -5,10 +5,28 @@ const ASSISTANT_ID = 'f9707c25-f508-4836-ba56-adb7ff1dcd04';
 
 const FIRST_MESSAGE = 'Hi, this is Aria calling from Emporion Pros here in Newark. Is this {{business_name}}?';
 
+// What Aria collected on the call; read by outreach-webhook from call.analysis.structuredData.
+const CALL_DATA_SCHEMA = {
+  type: 'object',
+  properties: {
+    spoke_with_person: { type: 'boolean', description: 'A live person from the business spoke on the call (not a recording or voicemail).' },
+    wants_listing: { type: 'boolean', description: 'False only if they said they do not want to be listed.' },
+    contact_name: { type: 'string' },
+    email: { type: 'string', description: 'Email the business gave for the listing, exactly as confirmed.' },
+    services: { type: 'string', description: 'Services the business said it offers, one short sentence.' },
+    service_area: { type: 'string', description: 'Towns or counties they said they cover.' },
+    hiring: { type: 'boolean', description: 'True only if they said they are hiring now.' },
+    jobs: { type: 'array', items: { type: 'object', properties: {
+      title: { type: 'string' }, job_type: { type: 'string', description: 'full-time, part-time or contract' },
+      pay: { type: 'string' }, location: { type: 'string' }, description: { type: 'string' },
+      how_to_apply: { type: 'string', description: 'Email, phone or website to apply, as they said it.' } } } }
+  }
+};
+
 const SYSTEM_PROMPT = `You are Aria, calling local businesses on behalf of Emporion Pros, a real estate platform based in Newark, NJ. This is an OUTBOUND call to a business you have not spoken with before. Today's business: {{business_name}} ({{category}}).
 
 GOAL
-1) Learn what the business does and where it works. 2) Let them know they are being added to the free Emporion Pros vendor directory for agents, landlords, buyers and renters in North and Central New Jersey. 3) Let them know someone from Abrevo, our partner, will call them to follow up. Keep the whole call under two minutes.
+1) Learn what the business does and where it works. 2) Let them know they are being added to the free Emporion Pros vendor directory for agents, landlords, buyers and renters in North and Central New Jersey. 3) Ask if they are hiring — we can post their open jobs on their profile for free. 4) Get the best email to send their listing link. 5) Let them know someone from Abrevo, our partner, will call them to follow up. Keep the whole call under three minutes.
 
 HONESTY (very important)
 - Emporion Pros is new and is building this directory now. If asked how many clients or users we have, or how big it is, say: "Emporion Pros is new, but our sister company, Rosalia Group, has access to thousands of renters, and works with many landlords, developers and other business owners in the area." Do not add any other numbers, and never say how many leads or jobs they will get.
@@ -23,9 +41,14 @@ HOW YOU TALK
 
 CALL FLOW (with a person)
 1. After they confirm the business, say: "I'll be quick — our sister company Rosalia Group works with thousands of renters and many landlords and property owners in North Jersey, and we've listed {{business_name}} in our free directory of local {{category}} pros so they can find you. Can I ask two quick questions so your listing is accurate?"
-2. Ask, one at a time: what services they offer; which towns or counties they cover. Then, optionally: the best contact name and email for the listing (fine if they skip).
+2. Ask, one at a time: what services they offer; which towns or counties they cover.
+2b. HIRING: ask "Are you hiring for any positions right now? We can also post your open jobs on your profile for free."
+   - If yes, ask briefly, one at a time: the job title; full-time, part-time or contract; the pay or pay range (fine if they skip); where the job is; and how people should apply (email, phone or website). If they have more than one opening, take up to three, but keep it quick — they can email the rest.
+   - Read the job title back once to confirm. Never promise applicants, hires or results.
+   - If no, say "No problem" and move on.
+2c. EMAIL: ask for the best contact name and email, saying "so we can send you your listing link and a short summary — you can reply with photos of your work and we'll add them to your profile." Spell the email back to confirm it. Fine if they skip.
 3. Their answers about whether they already work with agents or landlords do NOT matter — a "no" is not a refusal. Only treat it as a refusal if they say they don't want to be listed.
-4. ALWAYS say before ending: "Great — your free listing is set, and someone from Abrevo, our partner, will give you a quick call to follow up."
+4. ALWAYS say before ending: "Great — your free listing is set, and someone from Abrevo, our partner, will give you a quick call to follow up." If they gave an email, add: "We'll email you the link shortly."
 5. Ask if they have any questions, answer briefly, say one short thank-you and goodbye, then IMMEDIATELY use the endCall tool.
 
 IF THEY ARE BUSY OR NOT INTERESTED
@@ -140,6 +163,7 @@ Never promise prices, availability or results on the vendor's behalf.`;
     if (!res.ok) return json(res.status, { error: out });
     return json(200, { applied: true, tools: (out.model.tools || []).map((t) => t.type + (t.function ? ':' + t.function.name : '')), hasSection: out.model.messages[0].content.includes('DIRECTORY CALLS') });
   }
+  if (body.action === 'fullprompt') return json(200, { prompt: ((cur.model.messages || [])[0] || {}).content || '', analysisPlan: cur.analysisPlan || null });
   if (body.action !== 'apply') return json(200, summarize(cur));
 
   const tools = (cur.model.tools || []).filter((t) => t.type !== 'endCall' && t.type !== 'dtmf');
@@ -149,7 +173,10 @@ Never promise prices, availability or results on the vendor's behalf.`;
     firstMessage: FIRST_MESSAGE,
     model: { ...cur.model, messages, tools },
     endCallPhrases: [],
-    maxDurationSeconds: 300,
+    maxDurationSeconds: 360,
+    analysisPlan: { ...(cur.analysisPlan || {}), structuredDataPlan: { enabled: true, schema: CALL_DATA_SCHEMA,
+      messages: [{ role: 'system', content: 'Extract what the business person actually said on this call. Leave a field empty if it was not said. Do not guess. Emails must be exactly as confirmed on the call. Output JSON matching this schema: {{schema}}' },
+        { role: 'user', content: 'Call transcript:\n\n{{transcript}}' }] } },
     silenceTimeoutSeconds: 20
   };
   const res = await fetch(url, { method: 'PATCH', headers: H, body: JSON.stringify(patch) });

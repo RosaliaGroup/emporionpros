@@ -119,6 +119,9 @@
 .vm-services{display:flex;gap:6px;flex-wrap:wrap}
 .vm-service{padding:5px 12px;border-radius:8px;font-size:12px;font-weight:600;background:rgba(200,98,42,.06);color:var(--copper)}
 .vm-reviews{border-top:1px solid var(--border);padding-top:16px}
+.vm-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:6px}
+.vm-gallery img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}
+.vm-job{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px}
 .vm-review{margin-bottom:14px;padding-bottom:14px;border-bottom:1px solid var(--border)}
 .vm-review:last-child{border:none}
 .vm-review-stars{color:var(--gold);font-size:12px;margin-bottom:3px}
@@ -315,9 +318,16 @@ async function loadVendors(){
       if (page.length < 1000) break;
     }
     vendors = rows.map(v => ({ ...v, ...styleFor(v.category) }));
+    try {
+      const jr = await fetch(SB_URL + '/rest/v1/vendor_jobs?select=vendor_id&status=eq.active&limit=5000', { headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY } });
+      const hiring = new Set((jr.ok ? await jr.json() : []).map(j => Number(j.vendor_id)));
+      vendors.forEach(v => { v.hiring = hiring.has(Number(v.id)); });
+    } catch (e) {}
   } catch (e) { vendors = []; }
   buildFilters();
   filterVendors();
+  // Direct profile links: vendors.html?v=123
+  try { const vid = Number(new URLSearchParams(location.search).get('v')); if (vid && vendors.some(x => Number(x.id) === vid)) openVendor(vid); } catch (e) {}
 }
 
 function buildFilters(){
@@ -356,6 +366,7 @@ function renderVendors(list) {
           ${v.service_area ? `<span>Serves: ${esc(v.service_area)}</span>` : ''}
           <span>Ref #${Number(v.id)}</span>
           ${v.verified ? '<span style="color:var(--green);font-weight:700">✓ Verified</span>' : ''}
+          ${v.hiring ? '<span style="color:#1d4ed8;font-weight:700">💼 Hiring</span>' : ''}
           ${v.google_place_id ? `<a href="${googleUrl(v)}" target="_blank" rel="noopener nofollow" style="color:var(--copper);font-weight:600">★ Google reviews ↗</a>` : ''}
         </div>
       </div>
@@ -433,6 +444,8 @@ function openVendor(id) {
           <p style="font-size:13px">✉️ Or tap <strong>Send Request</strong> below and we'll pass your message along.</p>
           ${v.service_area ? `<p style="font-size:13px">📍 Service area: ${esc(v.service_area)}</p>` : ''}
         </div>
+        <div id="vm-photos"></div>
+        <div id="vm-jobs"></div>
         <div class="vm-section vm-reviews">
           <h4>Reviews</h4>
           <div class="vm-links">${reviewLinks(v)}</div>
@@ -447,8 +460,29 @@ function openVendor(id) {
     </div>`;
   document.getElementById('vendor-modal').classList.add('open');
   loadReviews(v);
+  loadExtras(v);
+  try { history.replaceState(null, '', '?v=' + Number(v.id)); } catch (e) {}
 }
-function closeVendor() { document.getElementById('vendor-modal').classList.remove('open'); }
+// Photos the business sent us, and job openings it posted.
+async function loadExtras(v) {
+  const hdr = { headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY } };
+  try {
+    const [pr, jr] = await Promise.all([
+      fetch(SB_URL + '/rest/v1/vendor_photos?select=url,caption&status=eq.active&vendor_id=eq.' + Number(v.id) + '&order=id.asc&limit=24', hdr),
+      fetch(SB_URL + '/rest/v1/vendor_jobs?select=title,job_type,pay,location,description,how_to_apply,created_at&status=eq.active&vendor_id=eq.' + Number(v.id) + '&order=id.desc&limit=10', hdr)]);
+    const photos = pr.ok ? await pr.json() : [], jobs = jr.ok ? await jr.json() : [];
+    const pBox = document.getElementById('vm-photos'), jBox = document.getElementById('vm-jobs');
+    if (pBox && photos.length) pBox.innerHTML = `<div class="vm-section"><h4>Photos</h4><div class="vm-gallery">${photos.map(p => { const u = safeUrl(p.url); return u ? `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="${esc(p.caption || ('Photo from ' + v.business_name))}" loading="lazy"></a>` : ''; }).join('')}</div></div>`;
+    if (jBox && jobs.length) jBox.innerHTML = `<div class="vm-section"><h4>💼 Now hiring</h4>${jobs.map(j => {
+      const apply = String(j.how_to_apply || '').trim();
+      const mail = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(apply) ? `<a href="mailto:${esc(apply)}" style="color:var(--copper)">${esc(apply)}</a>` : esc(apply);
+      return `<div class="vm-job"><div style="font-weight:700">${esc(j.title)}</div>
+        <div style="font-size:12px;color:var(--slate)">${[j.job_type, j.pay, j.location].filter(Boolean).map(esc).join(' · ')}</div>
+        ${j.description ? `<div style="font-size:13px;margin-top:4px">${esc(j.description)}</div>` : ''}
+        ${apply ? `<div style="font-size:12px;margin-top:4px">How to apply: ${mail}</div>` : `<div style="font-size:12px;margin-top:4px">To apply, call ${EP_LINE}, press 5, and mention ref #${Number(v.id)}.</div>`}</div>`; }).join('')}</div>`;
+  } catch (e) {}
+}
+function closeVendor() { document.getElementById('vendor-modal').classList.remove('open'); try { history.replaceState(null, '', location.pathname); } catch (e) {} }
 document.getElementById('chat-modal').addEventListener('click', e => { if (e.target.id === 'chat-modal') closeChat(); });
 document.getElementById('vendor-modal').addEventListener('click', e => { if (e.target.id === 'vendor-modal') closeVendor(); });
 
