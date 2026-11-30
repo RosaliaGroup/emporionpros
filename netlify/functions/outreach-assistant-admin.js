@@ -73,6 +73,10 @@ exports.handler = async function (event) {
     serverUrl: (a.server && a.server.url) || a.serverUrl, updatedAt: a.updatedAt,
     otherKeys: Object.keys(a).filter((k) => /version|publish|draft|traffic/i.test(k))
   });
+  if (body.action === 'mailinfo') {
+    // Which mailbox the site sends from (address only, never the password).
+    return json(200, { gmail_user: process.env.GMAIL_USER || null, has_app_password: !!process.env.GMAIL_APP_PASSWORD });
+  }
   if (body.action === 'numbers') {
     const nums = await (await fetch('https://api.vapi.ai/phone-number?limit=100', { headers: H })).json();
     return json(200, (nums || []).map((n) => ({ id: n.id, number: n.number, name: n.name, provider: n.provider })));
