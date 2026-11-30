@@ -121,3 +121,5 @@ async function applyCallData(phone, callId, d) {
       body: JSON.stringify({ prospect_id: p.id, vendor_id: v.id, to_email: email, subject, body: JSON.stringify({ text, html }), status: 'queued', call_id: callId }) });
   }
 }
+
+exports.applyCallData = applyCallData;

@@ -96,6 +96,12 @@ exports.handler = async function (event) {
     serverUrl: (a.server && a.server.url) || a.serverUrl, updatedAt: a.updatedAt,
     otherKeys: Object.keys(a).filter((k) => /version|publish|draft|traffic/i.test(k))
   });
+  if (body.action === 'test_calldata') {
+    // Runs the end-of-call data step for a test prospect (no call is placed).
+    if (!/^\+1555\d{7}$/.test(String(body.phone || ''))) return json(400, { error: 'test numbers only (+1555...)' });
+    await require('./outreach-webhook').applyCallData(body.phone, String(body.callId || 'test-' + Date.now()), body.data || {});
+    return json(200, { ok: true });
+  }
   if (body.action === 'mailinfo') {
     // Which mailbox the site sends from (address only, never the password).
     return json(200, { gmail_user: process.env.GMAIL_USER || null, has_app_password: !!process.env.GMAIL_APP_PASSWORD });
